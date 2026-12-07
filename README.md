@@ -65,8 +65,9 @@ investigation only.
 | 3b | Deployment: `dmr-mapper` systemd service, `deploy/deploy.sh` (pull, install, restart), nightly snapshot + export timer, read-only archive pull, size-capped raw debug logs, `mapper snapshot` / `export --all` | done (first install on the Pi pending) |
 | 3c | GPS track and position of every survey hit (gpsd, or the device when nobody else has it open), one-button survey+decode (`a`), radios' LRRP positions no longer kept, radio IDs and talkgroups kept 90 days (`mapper prune`) | done |
 | 4 | Capacity Max in depth: `mapper watch` (a whole slice, DSD-FME on the control channel and on every traffic channel when it keys up, with pre-roll), Cap Max channel updates and neighbour LCNs from DSD-FME's raw bytes, LCN learning, Activity Updates from `SLCO Completed Block`, one Tier III numbering whatever DSD-FME prints, `mapper name` for systems and sites | done, checked on air 2026-10-31 (the 469 MHz network: two sites and their LCNs, an unheard third site; DESIGN.md §12) |
-| 5 | `mapper serve-mcp`: MCP server (streamable HTTP on the Tailscale address, `dmr-mapper-mcp` service), 14 tools (15 since Phase 6); Claude may look and propose, scans only with a person's approval (Claude Desktop's own tool prompt, a dialog in Claude Code, or `y` in the console / `mapper approve`); proposals never confirm a link by themselves; radio IDs as pseudonyms | done, used from Claude Desktop 2026-10-31 (a survey asked for by Claude, approved and read back) |
+| 5 | `mapper serve-mcp`: MCP server (streamable HTTP on the Tailscale address, `dmr-mapper-mcp` service), 14 tools (16 since Phase 7); Claude may look and propose, scans only with a person's approval (Claude Desktop's own tool prompt, a dialog in Claude Code, or `y` in the console / `mapper approve`); proposals never confirm a link by themselves; radio IDs as pseudonyms | done, used from Claude Desktop 2026-10-31 (a survey asked for by Claude, approved and read back) |
 | 7a | Capacity Plus hunt: `mapper watch --variant capplus` (the site's known repeaters decoded throughout, unknown channels first for the other decoders), `behavioral_lsn_keyup` (key-ups when the rest channel says an LSN goes on air: a hint for the missing LCN, never a site link), a silent carrier next to an incomplete Cap+ site is a watch target, not a dead one; Cap+ site completeness in the coverage report; the campaign watches an incomplete site | done offline (synthetic site); not yet on air |
+| 7c | `mapper activity` (MCP `get_activity`, section of map.html): key-ups of all watch sessions per channel, rate per hour watched, DMR heard, busiest hours | done offline |
 | 7b | Console and map: act on the highlighted carrier / hit / site (`D`, `W`), filter, confidence and T2 in the Systems tree, stable cursor, session detail, Cap+ completeness in the carrier detail; map: clickable links, system view, find box, local times, Cap+ colour apart from confirmed links | done (Textual pilot and headless Chromium) |
 | 6 | Field mapping: `survey --sweeps N --dwell S` (per session), decode planning from every recent sweep near the receiver (`survey.plan_window_minutes`, `plan_radius_km`), half the budget kept for the decode, cut sweeps kept; `mapper campaign` (console `m`): survey, decode and watch in cycles at one stop; coverage report (MCP `get_coverage`, section of map.html) | done offline (synthetic receiver); not yet on air |
 
@@ -283,6 +284,24 @@ LCN, never as a member of the site. A carrier the decode found silent next to an
 loses less score than other silent carriers, and its reason says to watch it; a campaign watches an
 incomplete Cap+ site after the Tier III network. Neighbour sites a Cap+ site announces have no
 frequency on air: they are found only from another stop.
+
+### What keys up, added up over days (`mapper activity`)
+
+A watch records every key-up in its slice, decoded or not. `mapper activity` adds them up per
+channel over all watch sessions (default 7 days): key-ups, airtime, the hours a watch covered the
+channel and the rate per hour, whether DMR was heard (`yes`, `not heard`: a decoder listened and
+heard none, `not listened`: no decoder was free), the busiest local hours, and what is known of it
+(site, LCN, candidate for a Cap+ site's missing LCN). Run it after a few watches of the same slice
+on different days: a channel that keys up a few times an hour next to a Cap+ site is likely one of
+its repeaters.
+
+```sh
+mapper activity                                   # everything watched in the last 7 days, busiest first
+mapper activity --range 456.4 457.0               # one range
+mapper activity --days 30 --min-keyups 3 --json
+```
+
+The same table is in map.html (coverage section) and in MCP `get_activity`.
 
 ### Console and map (Phase 7b)
 

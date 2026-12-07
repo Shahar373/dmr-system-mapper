@@ -342,6 +342,23 @@ class MapperTools:
             st_["first"], st_["last"] = self.iso(st_["first"]), self.iso(st_["last"])
         return rep
 
+    def get_activity(self, days: float = 7, start: float | int | None = None, stop: float | int | None = None,
+                     limit: int = 100) -> dict[str, Any]:
+        """Key-ups seen by watch sessions per channel, added up (export/activity.py)."""
+        from ..export.activity import activity
+
+        if not 0 < float(days) <= 90:
+            raise ValueError("days must be between 0 and 90")
+        lo = to_hz(start) if start is not None else None
+        hi = to_hz(stop) if stop is not None else None
+        with self.store() as s:
+            rep = activity(s, self.cfg, float(days), lo, hi)
+        rep["generated"] = self.iso(rep["generated"])
+        rep["channels"] = rep["channels"][:max(1, int(limit))]
+        for d in rep["channels"]:
+            d["first"], d["last"] = self.iso(d["first"]), self.iso(d["last"])
+        return rep
+
     # -- systems and links ------------------------------------------------------------------------
     def query_systems(self, system_id: int | None = None, freq: float | int | None = None, min_confidence: float = 0.3) -> dict[str, Any]:
         with self.store() as s:

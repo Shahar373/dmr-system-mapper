@@ -23,6 +23,7 @@ from typing import Any
 
 from ..collector.hits import distance_km, plan_radius_km, run_position
 from ..correlate.capsites import capplus_sites
+from .activity import activity
 from ..db import Store
 
 MAX_CARRIERS_PER_STOP = 40
@@ -141,7 +142,14 @@ def coverage(store: Store, cfg: dict[str, Any], days: float = 7, now: int | None
         })
     return {"generated": now, "days": days, "radius_km": radius, "bands": bands, "stops": out_stops,
             "unheard_sites": _unheard_sites(store, best_at, tolerance),
-            "capplus_sites": capplus_completeness(store, cfg, now - 30 * 86400)}
+            "capplus_sites": capplus_completeness(store, cfg, now - 30 * 86400),
+            "activity": _activity(store, cfg, days, now)}
+
+
+def _activity(store: Store, cfg: dict[str, Any], days: float, now: int) -> dict[str, Any]:
+    rep = activity(store, cfg, days, now=now)
+    rep["channels"] = rep["channels"][:MAX_CARRIERS_PER_STOP]
+    return rep
 
 
 def capplus_completeness(store: Store, cfg: dict[str, Any], since: int) -> list[dict[str, Any]]:

@@ -152,6 +152,15 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
         return await _call(tools.get_coverage, days)
 
     @mcp.tool(annotations=read)
+    async def get_activity(days: Annotated[float, Field(description="look back this many days (max 90)")] = 7,
+                           start: Freq | None = None, stop: Freq | None = None, limit: int = 100) -> dict[str, Any]:
+        """What keyed up during watch sessions, per channel, added up over days: key-ups, airtime, hours
+        of watching that covered it and the rate per hour, whether DMR was heard, the busiest local hours,
+        and what is known of it (variant, site, LCN, candidate for a Cap+ site's missing LCN). A channel
+        that keys up a few times an hour next to a Cap+ site is likely one of its repeaters."""
+        return await _call(tools.get_activity, days, start, stop, limit)
+
+    @mcp.tool(annotations=read)
     async def query_systems(system_id: int | None = None, freq: Freq | None = None,
                             min_confidence: Annotated[float, Field(description="links scored below this are left out")] = 0.3) -> dict[str, Any]:
         """Systems → sites → carriers (with LCNs), and the links among them with scores and labels.
