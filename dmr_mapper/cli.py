@@ -94,6 +94,24 @@ def _session_view(sess: dict, tz, progress: dict | None, with_traceback: bool = 
     return out
 
 
+def cmd_activity(args: argparse.Namespace) -> int:
+    from .export.activity import activity, text_report
+
+    cfg = load_config(args.config)
+    lo = hi = None
+    if args.range:
+        lo, hi = sorted(_freq_arg(f) for f in args.range)
+    with _open_store(args, cfg) as store:
+        rep = activity(store, cfg, float(args.days), lo, hi)
+    if args.min_keyups > 1:
+        rep["channels"] = [d for d in rep["channels"] if d["keyups"] >= args.min_keyups]
+    if args.json:
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        print(text_report(rep, args.limit))
+    return 0
+
+
 def cmd_session(args: argparse.Namespace) -> int:
     from zoneinfo import ZoneInfo
 
@@ -778,6 +796,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("status", help="database summary")
     st.set_defaults(func=cmd_status)
+
+    ac = sub.add_parser("activity", help="key-ups seen by watch sessions, per channel, added up over days (what transmits, how often, when)")
+    ac.add_argument("--days", type=float, default=7, help="look back this many days (default 7)")
+    ac.add_argument("--range", nargs=2, metavar=("START", "STOP"), help="only channels in this range, Hz or MHz (456.4 457.0)")
+    ac.add_argument("--min-keyups", type=int, default=1, help="leave out channels with fewer key-ups")
+    ac.add_argument("--limit", type=int, default=60, help="rows printed (default 60)")
+    ac.add_argument("--json", action="store_true")
+    ac.set_defaults(func=cmd_activity)
 
     se = sub.add_parser("session", help="a session's full summary (the latest when no id is given), running or finished")
     se.add_argument("id", nargs="?", type=int, help="session id from `mapper status` (default: the latest)")

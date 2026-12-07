@@ -320,13 +320,28 @@ def _coverage_html(cov: dict[str, Any]) -> str:
                ' Candidates: carriers whose key-ups lined up with that LCN going on air (a hint until decoded).</p>'
                '<div class="wrap"><table><tr><th>site</th><th>known repeaters</th><th>at least</th><th>missing LCN</th><th>candidates</th>'
                f'<th>neighbours not heard</th><th>next</th></tr>{"".join(cap_rows)}</table></div>')
+    act = ""
+    a = cov.get("activity") or {}
+    if a.get("channels"):
+        arows = []
+        for d in a["channels"]:
+            note = " ".join(x for x in (d.get("site") or "", f"LCN {d['lcn']}" if d.get("lcn") else "",
+                                         f"candidate {d['candidate']}" if d.get("candidate") else "") if x)
+            arows.append(f"<tr><td>{d['mhz']:.4f}</td><td>{e(str(d.get('variant') or '-'))}</td><td>{d['keyups']}</td>"
+                         f"<td>{'-' if d.get('per_hour') is None else d['per_hour']}</td><td>{d['airtime_s']:.0f}</td><td>{d['hours_watched']:g}</td>"
+                         f"<td>{e(d['dmr'])}</td><td>{e(', '.join(f'{h:02d}' for h in d.get('busiest_hours') or []))}</td><td>{e(note) or '-'}</td></tr>")
+        act = (f'<h2>Activity seen by watch sessions</h2><p class="m">{a["watch_sessions"]} watch sessions, {a["watch_hours"]:g} h.'
+               ' Every key-up in a watched slice is counted, with or without a decoder; per hour is over the hours a watch covered'
+               f' the channel; hours of day in {e(str(a.get("timezone")))}. mapper activity --range START STOP narrows it.</p>'
+               '<div class="wrap"><table><tr><th>MHz</th><th>variant</th><th>key-ups</th><th>per h</th><th>air s</th><th>watched h</th>'
+               f'<th>DMR</th><th>busiest hours</th><th>site / note</th></tr>{"".join(arows)}</table></div>')
     return (f'<section id="coverage"><h2>Coverage, last {cov.get("days", 7):g} days</h2>'
             f'<p class="m">A stop is a place sweeps were made from (within {cov.get("radius_km", 3):g} km). Bands: full sweeps, partial ones'
             f' and the dwell per step. Intermittent: heard in only some of the stop\'s sweeps, worth a watch. Gaps: a band never swept'
             f' in full there, or only once.</p>{svg}'
             f'<div class="wrap"><table><tr><th>stop</th><th>position</th><th>when</th><th>sweeps</th><th>carriers</th><th>intermittent</th>'
             f'<th>decode / watch min</th><th>gaps</th></tr>{"".join(rows) or "<tr><td colspan=8>no sweeps in the window</td></tr>"}</table></div>'
-            f'<h2>Sites announced but never heard</h2><ul>{unheard or "<li>none</li>"}</ul>{cap}</section>')
+            f'<h2>Sites announced but never heard</h2><ul>{unheard or "<li>none</li>"}</ul>{cap}{act}</section>')
 
 
 def write(g: nx.Graph, path: str, title: str = "DMR network map", generated_at: int | None = None,
