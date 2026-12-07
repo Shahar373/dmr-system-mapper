@@ -57,7 +57,7 @@ def export_all(store: Store, cfg: dict[str, Any], out_dir: Path | None = None, m
     g = build(store, min_label=min_label)
     html, js, gml, txt = out / "map.html", out / "map.json", out / "map.graphml", out / "systems.txt"
     from .coverage import coverage
-    write(g, str(html), coverage=coverage(store, cfg))
+    write(g, str(html), coverage=coverage(store, cfg), tz=cfg.get("timezone"))
     js.write_text(json.dumps(to_json(g), indent=2), encoding="utf-8")
     write_graphml(g, str(gml))
     _, text = systems_report(store, min_label)

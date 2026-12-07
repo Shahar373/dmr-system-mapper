@@ -316,7 +316,8 @@ class Daemon:
                 instances = watch_instances(self.power, self.cfg)
                 try:      # nothing to watch is a refusal, like a busy receiver, not a failed session
                     plan_watch(self._store, self.cfg, source.sample_rate, int(params.get("max_instances") or instances),
-                               center_hz=params.get("center_hz"), freqs=params.get("freqs"))
+                               center_hz=params.get("center_hz"), freqs=params.get("freqs"),
+                          variant=params.get("variant"))
                 except ValueError as exc:
                     source.close()
                     return False, str(exc)
@@ -724,7 +725,8 @@ class Daemon:
 
         w = watch_cfg(self.cfg)
         limit = int(params.get("max_instances") or 1)
-        plan = plan_watch(store, self.cfg, source.sample_rate, limit, center_hz=params.get("center_hz"), freqs=params.get("freqs"))
+        plan = plan_watch(store, self.cfg, source.sample_rate, limit, center_hz=params.get("center_hz"), freqs=params.get("freqs"),
+                          variant=params.get("variant"))
         summary["plan"] = plan.to_dict()
         summary["instances"] = limit
         source.tune(plan.center_hz)

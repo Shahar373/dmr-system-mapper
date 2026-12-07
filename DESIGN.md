@@ -508,6 +508,7 @@ belong to a **class** that carries the config weight and decay constant.
 | `behavioral_rest_hop` | behavioral | 0.50 | per corroborated hop 0.25, saturating `1 - 0.75^n` | `same_site` | Cap+: rest LSN leaves carrier A at `t` and a rest LSN appears on carrier B within ±2 s with the same site number, repeatedly; also builds the LCN↔frequency table (`carrier_sites.lcn`) |
 | `behavioral_lsn_table` | behavioral | 0.60 | per match 0.25, saturating `1 - 0.75^n` | `same_site` | Cap+ channel list on A shows a TG active on LSN *n*; carrier B carries that TG call within ±3 s → B is LCN `(n+1)//2` of A's site |
 | `behavioral_lcn_keyup` | behavioral | 0.70 | `(1 − 0.6^n) × agreement`; per assignment at most one match per carrier: a call to the TG on the same slot during it = 1, else a key-up within ±3 s of its first update = ½ shared by all carriers that keyed up then | `same_site` | Cap Max: control channel A announces TG T on LCN L (channel update); carrier B carries the call to T, or keys up, at that moment → B is LCN L of A's site. Carriers whose own short LC names another site are never matched (a group call goes out on every site) |
+| `behavioral_lsn_keyup` | behavioral | 0.60 | `(1 − 0.6^n) × agreement`, at most 0.45 (under `possible`: timing never joins a site); a key-up within ±3 s = 1 shared by all carriers that keyed up then; an LCN only from ≥ 3 matches agreeing to 80 % | `same_site` | Cap+ (watch session): the rest channel's status on A shows LSN *n* starting a call (not the LSN that was rest just before: the call takes the rest repeater, on air already), or the rest moves to LSN *n* (`rest_events`), and carrier B keys up then → B may be LCN `(n+1)//2` of A's site. B must be Cap+, unknown or Tier II, same CC, not another Cap+ site, within `same_site_max_span_hz`, not listened to 20 s without DMR. Listed as a candidate for the site's missing LCN in the coverage report |
 | `identity_radio` | identity | 0.30 | `min(1, shared_radios / 5)` | `same_system` | the same radio ID seen as `src` on both carriers within 24 h |
 | `identity_talkgroup` | identity | 0.15 | `min(1, shared_tgs / 3)` | `same_system` | the same TG on both carriers within 24 h (low: TG numbers are reused across unrelated systems) |
 | `identity_slco` | identity | 0.20 | `min(1, shared_payloads / 3)` | `same_system` | the same short-LC content repeated ≥ 3 times on both carriers, same colour code: an Activity Update (slot activity + hashed address, from DSD-FME's line or from an old `SLCO Completed Block` row: both give one text), an SLCO nothing decodes (`slco <opcode> <data>`, old or new rows; Cap Max 0xF bits); all-idle updates and short LCs decoded explicitly elsewhere are left out, and so is an Activity Update whose hashes are those of talkgroups both carriers were heard carrying (already `identity_talkgroup`); a carrier's count of one content is the largest over the forms it was stored in (old databases hold the line and its block); content present on more than max(4, half) of the carriers counts as a vendor default. Field run 2026-10-30: two VHF Tier II repeaters shared two Activity Updates (the same hashed talkgroups) |
@@ -588,7 +589,7 @@ parser. Summary of what the correlator can use:
 | Variant | Site identity | System identity | Neighbours | Channel map |
 |---|---|---|---|---|
 | Tier II | — (CC + `Activity Update` hash pattern is a weak fingerprint) | — | — | — |
-| Cap+ | `SLCO Capacity Plus Site: n` | — (site numbers are per-network; Linked Cap+ neighbours tie them) | `Capacity Plus Adjacent Sites` | LSN 1–16 per site, learned from rest hops; `LCN = (LSN+1)//2`, `slot = (LSN−1)%2+1` |
+| Cap+ | `SLCO Capacity Plus Site: n` | — (site numbers are per-network; Linked Cap+ neighbours tie them) | `Capacity Plus Adjacent Sites` | LSN 1–16 per site, learned from rest hops, calls and (watch) key-ups; `LCN = (LSN+1)//2`, `slot = (LSN−1)%2+1`; LSNs ever Rest or busy are a lower bound of the repeaters (`capsites.py`) |
 | Con+ | `Site ID` | `Net ID` | `Connect Plus Adjacent Sites` | LCN from grants; frequency only via observation |
 | Tier III | `Site ID` + sub-site (DSD-FME prints site 2 as `1.3`; payloads keep the print, the correlator and every display use the on-air number, as SDRTrunk) | `Net ID` + model (the `SYS` code changes with the site) | `C_BCAST Adjacent_Site` with LPCN | `Chan_Freq`/APCN give absolute RX/TX frequency; otherwise ETSI TS 102 361-4 channel numbering requires a band plan from config |
 | Capacity Max (Tier III, Motorola) | as Tier III | as Tier III | `Adjacent_Site` whose channel is the neighbour control channel's LCN (read from the bytes: DSD-FME omits it when "connection information" is not available) | channel updates (FID 0x10 opcode 0x21/0x22): TG per LCN and slot, matched with calls and key-ups (`behavioral_lcn_keyup`) |
@@ -817,6 +818,18 @@ DESIGN.md  CAPTURE.md  README.md  config.example.yaml  pyproject.toml
 ```
 
 ## 12. Open points and known limits
+
+- **Capacity Plus hunt (Phase 7a, offline only).** A Cap+ site's repeaters other than the rest
+  channel transmit only during calls. `correlate/capsites.py` groups Cap+ carriers by (site, CC),
+  takes the LCNs of LSNs ever seen `Rest` or busy as a lower bound of its repeaters and calls those
+  without a known frequency missing. `plan_watch(variant="capplus")` (`mapper watch --variant
+  capplus`, MCP `watch_slice(variant=)`) pins the site's known repeaters, up to half the decoders,
+  most status rows first, and gives unknown channels priority 0; in auto mode a Cap+ site competes
+  with Tier III networks by its known carriers in the slice plus its missing ones. The decode
+  planner takes 1 instead of 3 off a silent carrier within `same_site_max_span_hz` of an incomplete
+  site; the campaign adds such a site as a watch candidate after the Tier III one (with `variant`).
+  Not checked on air: whether the Cap+ rest repeater sends idle beacons often enough for the pinned
+  decoders, and whether DSD-FME prints a second LSN block on sites with more than 4 repeaters.
 
 - **MCP from Claude Desktop, first use 2026-10-31.** Connected from the Code tab (Local session,
   `.mcp.json`); all 14 tools listed; a survey of 469-470 MHz requested by Claude, approved, run and

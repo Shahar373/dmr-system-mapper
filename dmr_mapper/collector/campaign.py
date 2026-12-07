@@ -9,7 +9,8 @@ correlated after a decode or a watch); the daemon posts the next step when one e
 (``params.campaign``), so nothing new is stored. A stop, a failure or undervoltage ends the chain;
 a step the daemon refuses (receiver taken by another program) ends it too.
 
-Which slice to watch: the Tier III network with the most carriers in one slice, then the slice
+Which slice to watch: the Tier III network with the most carriers in one slice, then a Capacity
+Plus site with repeaters known to exist whose frequency is still missing, then the slice
 holding the most carriers heard in only some of the recent sweeps (intermittent: a conventional
 repeater, a traffic channel), then the busiest known slice; one not watched yet in this campaign
 first. With nothing to watch, the decode gets the cycle's watch time too.
@@ -101,7 +102,17 @@ def watch_candidates(store: Store, cfg: dict[str, Any], near: tuple[float, float
     except ValueError:
         pass
     if default is not None and default.reason.startswith("Tier III"):
-        out.append({"center_hz": int(default.center_hz), "reason": f"{default.reason} ({default.system})"})
+        out.append({"center_hz": int(default.center_hz), "reason": f"{default.reason} ({default.system})", "variant": "tier3"})
+    # a Cap+ site with repeaters known to exist whose frequency is missing: they transmit only during
+    # calls, so a survey or a decode of a slice rarely catches them; a watch of the site does
+    capplus = None
+    try:
+        capplus = plan_watch(store, cfg, _sample_rate(cfg), 6, now=now, variant="capplus")
+    except ValueError:
+        pass
+    if capplus is not None and capplus.missing > 0:
+        if not out or abs(int(out[0]["center_hz"]) - int(capplus.center_hz)) >= usable / 2:
+            out.append({"center_hz": int(capplus.center_hz), "reason": f"{capplus.reason} ({capplus.system})", "variant": "capplus"})
     hits = recent_hits(store, plan_window_s(cfg), max_age_s=7 * 86400, near=near, radius_km=plan_radius_km(cfg))
     intermittent = [(int(h["freq_hz"]), 1.0) for h in hits if int(h.get("sweeps") or 1) > 1 and int(h.get("heard_in") or 1) < int(h["sweeps"])]
     if intermittent:
@@ -148,6 +159,7 @@ def next_step(store: Store, cfg: dict[str, Any], camp: dict[str, Any], finished:
         if target and left >= cc["min_watch_s"]:
             watched = list(camp.get("watched") or []) + [int(target["center_hz"])]
             return "start_watch", {"budget_s": left, "center_hz": int(target["center_hz"]),
+                                   **({"variant": target["variant"]} if target.get("variant") else {}),
                                    "campaign": {**camp, "step": "watch", "watched": watched}}
         finished = "watch"
     # the cycle is over: another one while a sweep and a decode still fit before the deadline

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -10,7 +11,7 @@ import pytest
 from dmr_mapper.collector import state as st
 from dmr_mapper.db import Store
 from dmr_mapper.ingest import ingest_log_file
-from dmr_mapper.tui.app import MapperApp, StatusBar
+from dmr_mapper.tui.app import MapperApp, StatusBar, session_lines
 
 from conftest import CAPPLUS_LOG
 
@@ -115,3 +116,57 @@ async def test_console_approves_and_refuses_claudes_requests(populated, cfg):
     with Store(populated) as s:
         assert st.command(s, b)["status"] == "refused" and st.command(s, b)["result"] == "refused by tui"
         assert st.command(s, a)["status"] == "pending" and st.command(s, a)["result"] == "approved by tui"
+
+
+@pytest.mark.asyncio
+async def test_console_acts_on_what_is_highlighted_and_filters(populated, cfg):
+    with Store(populated) as s:
+        s.upsert_carrier(458_450_000, int(time.time()))
+        s.commit()
+    app = MapperApp(populated, cfg)
+    async with app.run_test(size=(160, 44)) as pilot:
+        await pilot.pause()
+        carriers = app.query_one("#carriers")
+        assert carriers.row_count == 2
+        carriers.move_cursor(row=1)
+        carriers.move_cursor(row=0)                          # 168.8630, the Cap+ carrier of the sample
+        await pilot.pause()
+        assert app._row["carriers"] == 168_863_000
+        detail = str(app.query_one("#detail").content)
+        assert "Cap+ site" in detail, detail
+        await pilot.press("W")
+        await pilot.press("D")
+        await pilot.pause()
+        carriers.move_cursor(row=1)                          # 458.4500
+        await pilot.pause()
+        with Store(populated) as s:
+            s.upsert_carrier(160_000_000, int(time.time()))  # a new carrier lands above it
+            s.commit()
+        app.refresh_all()                                    # the highlighted row stays on its carrier
+        assert carriers.row_count == 3 and carriers.cursor_row == 2
+        app.query_one("#filter").value = "capplus"
+        await pilot.pause()
+        assert carriers.row_count == 1
+        app.query_one("#filter").value = ""
+        await pilot.pause()
+        assert carriers.row_count == 3
+        tree = app.query_one("#systems")
+        leaf = tree.root.children[0].children[0].children[0]
+        assert "168.8630" in str(leaf.label) and ("alone" in str(leaf.label) or "0." in str(leaf.label))
+    with Store(populated) as s:
+        cmds = list(reversed(st.recent_commands(s)))
+        assert [c["kind"] for c in cmds] == ["start_watch", "start_decode"]
+        assert '"freqs":[168863000]' in cmds[0]["params"] and '"freqs":[168863000]' in cmds[1]["params"]
+
+
+def test_session_detail_lines():
+    row = {"id": 7, "kind": "watch", "status": "done", "requested_by": "tui", "params": json.dumps({"variant": "capplus", "budget_s": 1800}),
+           "summary": json.dumps({"elapsed_s": 1799, "plan": {"center_hz": 458_600_000, "reason": "requested carriers",
+                                                            "system": "Cap+ site 1 CC 2", "missing_repeaters": 1,
+                                                            "pinned": [458_450_000, 458_575_000]},
+                                  "watch": {"keyups": 40, "decoded": 31, "missed": 9, "overflows": 0},
+                                  "carriers": {"458825000": {"syncs": 12, "variant": "capplus"}}})}
+    text = session_lines(row)
+    assert text.startswith("[b]#7 watch[/] done by tui, watch capplus only 30 min")
+    assert "Cap+ site 1 CC 2, 1 repeater(s) to find" in text and "458.4500, 458.5750" in text
+    assert "key-ups 40, decoded 31" in text and "heard: 458.8250 capplus" in text

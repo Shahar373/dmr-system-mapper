@@ -6,7 +6,9 @@ session instead tunes once to a slice that holds a system's carriers (1.6 MHz at
 0.1 s block, measures the power of every raster channel in it from the FFT the channelizer computes
 anyway:
 
-* the control channel(s) get a DSD-FME for the whole session (``pinned``);
+* the control channel(s) get a DSD-FME for the whole session (``pinned``); on a Capacity Plus
+  site, its known repeaters do (the rest channel moves among them), and the channels nobody
+  knows yet have the first claim on the other decoders: the site's missing repeaters are there;
 * a channel that keys up (SNR over ``keyup_snr_db`` for two blocks) gets a DSD-FME started for it,
   fed first with the last ``preroll_s`` of its audio (rebuilt from stored FFT blocks) so the call
   header before the detection is not lost; the process is stopped ``hang_s`` after the key-down;
@@ -30,6 +32,7 @@ from typing import Any
 
 import numpy as np
 
+from ..correlate.capsites import CapSite, capplus_sites, site_of
 from ..correlate.context import t3_on_air
 from ..db import Store
 from .power import PowerState
@@ -63,14 +66,16 @@ class WatchPlan:
     pinned: list[int]                   # control channels decoded the whole session
     reason: str
     raster_hz: int = 12_500
-    system: str | None = None           # e.g. "tier3 Large net 2"
+    system: str | None = None           # e.g. "tier3 Large net 2", "Cap+ site 1 CC 2"
     priority: dict[int, int] = field(default_factory=dict)   # 0 the network's traffic channels, 1 unknown, 2 other systems
     blind: list[int] = field(default_factory=list)          # known carriers on the receiver's DC point: not watched
+    missing: int = 0                    # Cap+: repeaters of the site known to exist whose frequency is not known
 
     def to_dict(self) -> dict[str, Any]:
         return {"center_hz": self.center_hz, "span_hz": [self.channels[0], self.channels[-1]] if self.channels else [],
                 "channels": len(self.channels), "pinned": self.pinned, "reason": self.reason, "system": self.system,
-                "network_carriers": sorted(f for f, p in self.priority.items() if p == 0), "blind": self.blind}
+                "network_carriers": sorted(f for f, p in self.priority.items() if p == 0), "blind": self.blind,
+                **({"missing_repeaters": self.missing} if self.missing else {})}
 
 
 def _raster_for(cfg: dict[str, Any], freq: int) -> int:
@@ -113,50 +118,81 @@ def tier3_carriers(store: Store, since: int) -> dict[int, dict[str, Any]]:
 
 
 def plan_watch(store: Store, cfg: dict[str, Any], sample_rate: float, limit: int, center_hz: int | None = None,
-               freqs: list[int] | None = None, now: int | None = None) -> WatchPlan:
+               freqs: list[int] | None = None, now: int | None = None, variant: str | None = None) -> WatchPlan:
+    """``variant``: ``tier3`` or ``capplus`` to look only for that kind of system; None takes the best
+    of both (a Tier III control channel counts double; a Cap+ site counts its known repeaters plus
+    those it is known to have whose frequency is still missing)."""
+    if variant not in (None, "tier3", "capplus"):
+        raise ValueError(f"variant must be tier3 or capplus, not {variant!r}")
     sdr = cfg.get("sdr", {}) or {}
     usable = float(sample_rate) * float(sdr.get("usable_fraction", 0.8))
     now = int(now or time.time())
-    t3 = tier3_carriers(store, now - 30 * 86400)
+    t3 = tier3_carriers(store, now - 30 * 86400) if variant != "capplus" else {}
     controls = {f: d for f, d in t3.items() if d["is_control"]}
+    cap = capplus_sites(store, now - 30 * 86400) if variant != "tier3" else []
     known = {int(r["freq_hz"]): str(r["variant"]) for r in store.rows("SELECT freq_hz, variant FROM carriers WHERE last_seen >= ?",
                                                                          (now - 30 * 86400,))}
+    window = usable - 2 * DC_GUARD_HZ
     system = None
     net = None
+    site: CapSite | None = None
+
+    def cap_in(fs: list[int]) -> CapSite | None:
+        """The Cap+ site most of these carriers belong to."""
+        hit = [s for f in fs if (s := site_of(cap, f)) is not None]
+        return max(hit, key=lambda s: (sum(1 for x in hit if x is s), len(s.carriers))) if hit else None
+
     if freqs:
         freqs = sorted(int(f) for f in freqs)
-        if freqs[-1] - freqs[0] > usable - 2 * DC_GUARD_HZ:
+        if freqs[-1] - freqs[0] > window:
             raise ValueError(f"{freqs[0] / 1e6:.4f}-{freqs[-1] / 1e6:.4f} MHz does not fit in one {usable / 1e6:.1f} MHz slice")
         center = (freqs[0] + freqs[-1]) // 2
         wanted = freqs
         reason = "requested carriers"
         nets = [controls[f]["net"] for f in freqs if f in controls]
         net = max(set(nets), key=nets.count) if nets else None
+        if net is None:
+            site = cap_in(freqs)
     elif center_hz:
         center = int(center_hz)
         wanted = []
         reason = "requested centre"
         nets = [d["net"] for f, d in controls.items() if abs(f - center) <= usable / 2]
         net = max(set(nets), key=nets.count) if nets else None
+        if net is None:
+            site = cap_in([f for s in cap for f in s.carriers if abs(f - center) <= usable / 2])
     else:
-        # the Tier III network with the most carriers that fit in one slice; control channels count double
+        # the Tier III network with the most carriers that fit in one slice (control channels count
+        # double), or the Cap+ site with the most repeaters there, known and still missing
         best: tuple[float, list[int], Any] = (0.0, [], None)
         for candidate in {d["net"] for d in t3.values()}:
             pts = [(f, 2.0 if d["is_control"] else 1.0) for f, d in t3.items() if d["net"] == candidate]
-            weight, inside = _best_window(pts, usable - 2 * DC_GUARD_HZ)
+            weight, inside = _best_window(pts, window)
             if weight > best[0]:
                 best = (weight, inside, candidate)
-        if best[1]:
+        for s in cap:
+            weight, inside = _best_window([(f, 1.0) for f in s.carriers], window)
+            weight += s.missing if inside else 0
+            if weight > best[0]:
+                best = (weight, inside, s)
+        if best[1] and isinstance(best[2], CapSite):
+            wanted, site = best[1], best[2]
+            reason = f"Capacity Plus site with the most repeaters in one slice ({site.missing} not found yet)"
+        elif best[1]:
             wanted, net = best[1], best[2]
             reason = "Tier III network with the most carriers in one slice"
         else:
-            weight, wanted = _best_window([(f, 1.0) for f in known], usable - 2 * DC_GUARD_HZ)
+            if variant is not None:
+                raise ValueError(f"no {variant} system known: run a decode first, or give a centre frequency or carriers")
+            weight, wanted = _best_window([(f, 1.0) for f in known], window)
             reason = "busiest known slice"
         if not wanted:
             raise ValueError("nothing known to watch: run a survey first, or give a centre frequency or carriers")
         center = (min(wanted) + max(wanted)) // 2
     if net is not None:
         system = f"tier3 {net[0]} net {net[1]}"
+    elif site is not None:
+        system = site.label
     raster = _raster_for(cfg, center)
     # keep every known carrier of the slice off the receiver's DC point, not only the wanted ones
     span = [f for f in set(known) | set(wanted) if abs(f - center) <= usable / 2]
@@ -171,17 +207,35 @@ def plan_watch(store: Store, cfg: dict[str, Any], sample_rate: float, limit: int
     channels = [r for r in range(first, int(center + half) + 1, raster)
                 if abs(r - center) >= DC_GUARD_HZ and not any(0 < abs(r - f) < raster / 2 for f in explicit)]
     channels = sorted(set(channels) | set(explicit))
+    n_pin = max(1, limit // 2)
+    priority: dict[int, int] = {}
+    if site is not None:
+        # Capacity Plus: every known repeater of the site keeps a decoder (the rest channel moves
+        # among them, and its channel status says which LSN is busy when); the channels nobody knows
+        # yet come first for the others, since the missing repeaters are among them
+        members = [f for f in explicit if f in site.carriers]
+        if freqs and any(f in members for f in freqs):
+            members = [f for f in freqs if f in members] + [f for f in members if f not in freqs]
+        else:
+            members = sorted(members, key=lambda f: -int(site.carriers[f].get("status") or 0))
+        pinned = sorted(members[:n_pin])
+        for f in channels:
+            if f in site.carriers or f in wanted or f not in known or known[f] == "unknown":
+                priority[f] = 0
+            elif known[f] in ("tier2", "capplus") and site_of(cap, f) is None:
+                priority[f] = 1              # a Cap+ repeater not tied to a site yet, or a Tier II one
+            else:
+                priority[f] = 2
+        return WatchPlan(int(center), channels, pinned, reason, raster, system, priority, blind, site.missing)
     # only known control channels are pinned, at most half the decoders (one on battery)
     pin_from = [f for f in explicit if f in controls and (net is None or controls[f]["net"] == net)]
     if freqs and any(f in pin_from for f in freqs):
         # the control channels asked for come first (field run: `watch 469.35 469.15` pinned 469.65,
         # the other site's control channel, which simply had more history)
         pin_from = [f for f in freqs if f in pin_from]
-    n_pin = min(len(pin_from), max(1, limit // 2))
-    pinned = sorted(sorted(pin_from, key=lambda f: -controls[f]["control"])[:n_pin])
+    pinned = sorted(sorted(pin_from, key=lambda f: -controls[f]["control"])[:min(len(pin_from), n_pin)])
     # who gets a decoder first when several channels key up: the network's own traffic channels (and
     # carriers asked for), then anything unknown, then carriers known to belong elsewhere
-    priority: dict[int, int] = {}
     for f in channels:
         if f in wanted and f not in controls:
             priority[f] = 0

@@ -227,7 +227,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     if not (args.html or args.graphml or args.json_path):
         args.html = str(exports / "map.html")
     if args.html:
-        write(g, args.html, coverage=cov)
+        write(g, args.html, coverage=cov, tz=cfg.get("timezone"))
         print(f"wrote {args.html}")
     if args.graphml:
         write_graphml(g, args.graphml)
@@ -507,6 +507,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         params["center_hz"] = _freq_arg(args.center)
     if args.instances:
         params["max_instances"] = int(args.instances)
+    if args.variant:
+        params["variant"] = args.variant
     return _session_command(args, "start_watch", params)
 
 
@@ -867,8 +869,10 @@ def build_parser() -> argparse.ArgumentParser:
     dc.set_defaults(func=cmd_decode)
 
     wa = sub.add_parser("watch", help="watch one slice: control channels decoded throughout, traffic channels when they key up")
-    wa.add_argument("freq", nargs="*", help="carriers the slice must hold, Hz or MHz (default: the Tier III network with the most carriers)")
+    wa.add_argument("freq", nargs="*", help="carriers the slice must hold, Hz or MHz (default: the Tier III network or Cap+ site with the most carriers)")
     wa.add_argument("--center", help="tune here instead (Hz or MHz)")
+    wa.add_argument("--variant", choices=("capplus", "tier3"),
+                    help="look only for this kind of system: capplus pins a Cap+ site's known repeaters and hunts its missing ones")
     wa.add_argument("--minutes", type=float, help="session budget")
     wa.add_argument("--instances", type=int, help="DSD-FME processes at once (default from power state: watch.max_instances / power.battery_watch_instances)")
     wa.add_argument("--wait", action="store_true", default=True)
