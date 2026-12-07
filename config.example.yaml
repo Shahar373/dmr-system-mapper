@@ -42,6 +42,9 @@ survey:
   bands:
     - {name: vhf-high, start_hz: 160000000, stop_hz: 174000000, raster_hz: 12500}
     - {name: uhf,      start_hz: 400000000, stop_hz: 470000000, raster_hz: 12500}
+    # a narrow band for hunting a Cap+ site (README, Phase 7a), in config.local.yaml; a band list there
+    # replaces this one, so repeat the bands you keep:
+    # - {name: uhf-cap,  start_hz: 455000000, stop_hz: 470000000, raster_hz: 12500}
   dwell_s: 3                   # seconds per tuner step (about 3 min per sweep of the two bands); per session:
                                # mapper survey --dwell S. At most 11 s with segment_s 1 and a 9 dB gate: the p95
                                # test then still sees a carrier 3 dB over the gate that transmits for one segment
@@ -137,6 +140,7 @@ correlator:
     behavioral_rest_hop: 0.50
     behavioral_lsn_table: 0.60
     behavioral_lcn_keyup: 0.70  # Capacity Max: a channel update names the LCN of a carrier that keys up / carries the call
+    behavioral_lsn_keyup: 0.60  # Capacity Plus: a carrier keys up when the rest channel says an LSN starts a call or takes the rest
     identity_radio: 0.30
     identity_talkgroup: 0.15
     identity_slco: 0.20         # Tier II: the same undecoded SLCO content repeated on two carriers

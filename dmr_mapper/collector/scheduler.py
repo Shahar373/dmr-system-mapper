@@ -22,6 +22,7 @@ from typing import Any
 
 from ..db import Store
 from ..ingest.runner import _band_for
+from ..correlate.capsites import capplus_sites, near_incomplete_site
 from .hits import distance_km
 
 EVIDENCE_VARIANTS = ("capplus", "conplus", "tier3", "xpt")
@@ -45,6 +46,7 @@ class Target:
     band: str | None = None
     silent_last: bool = False           # its last decode (from around here) parsed nothing
     confirmed_with: set[int] = field(default_factory=set)   # freqs it has a confirmed same_site link with
+    cap_candidate: str | None = None    # next to a Cap+ site with repeaters not found yet: maybe one of them
     score: float = 0.0
     reasons: list[str] = field(default_factory=list)
 
@@ -149,6 +151,11 @@ def targets_from_store(store: Store, cfg: dict[str, Any], hits: list[dict[str, A
             by_freq[fa].confirmed_with.add(fb)
         if fb in by_freq:
             by_freq[fb].confirmed_with.add(fa)
+    span = float((cfg.get("survey", {}) or {}).get("same_site_max_span_hz", 5_000_000))
+    sites = capplus_sites(store, window)
+    for t in by_freq.values():
+        if t.variant in ("unknown", "tier2") and (s := near_incomplete_site(sites, t.freq_hz, span)) is not None:
+            t.cap_candidate = f"{s.label}, {s.missing} repeater(s) not found"
     targets = list(by_freq.values())
     if only_freqs:
         wanted = set(int(f) for f in only_freqs)
@@ -179,9 +186,15 @@ def _score(t: Target, now: int) -> None:
         t.reasons.append(f"{t.variant} announces identity")
     if t.last_decoded is not None and t.decode_seconds >= 30 and t.bursts < 20 and t.events == 0:
         # listened to for half a minute or more without DMR: analogue, another protocol, or too
-        # weak. Revisit rarely (staleness still lifts it back over a day or two).
-        s -= 3.0
-        t.reasons.append(f"no DMR in {t.decode_seconds:.0f} s of decoding")
+        # weak. Revisit rarely (staleness still lifts it back over a day or two). Next to a Cap+
+        # site that has repeaters nobody has found, silence is what a non-rest repeater sounds like
+        # between calls: a watch of the site finds it; the decode only lowers it a little.
+        if t.cap_candidate:
+            s -= 1.0
+            t.reasons.append(f"no DMR in {t.decode_seconds:.0f} s, but next to {t.cap_candidate}: watch it")
+        else:
+            s -= 3.0
+            t.reasons.append(f"no DMR in {t.decode_seconds:.0f} s of decoding")
     if "requested" in t.reasons:
         s += 5.0
     t.score = s

@@ -8,7 +8,8 @@ sweeps heard each), the intermittent ones (heard in only some sweeps: watch cand
 and watch sessions that ended there, and the gaps (configured bands never swept fully there, or
 only once). Across stops: sites announced on air but never heard, with the stop where the carriers
 of their system were heard strongest. That is a hint where to listen next, not a direction: a
-stronger signal from a neighbour site says little about where the unheard site is.
+stronger signal from a neighbour site says little about where the unheard site is. Per Capacity
+Plus site: the repeaters known to exist whose frequency is still missing (``capplus_sites``).
 
 Read by MCP ``get_coverage`` and the coverage section of map.html. Positions are the receiver's own
 (rounded to 4 decimals, about 10 m); no radio identity is in the report.
@@ -21,6 +22,7 @@ import time
 from typing import Any
 
 from ..collector.hits import distance_km, plan_radius_km, run_position
+from ..correlate.capsites import capplus_sites
 from ..db import Store
 
 MAX_CARRIERS_PER_STOP = 40
@@ -138,7 +140,44 @@ def coverage(store: Store, cfg: dict[str, Any], days: float = 7, now: int | None
             "campaigns": len({x["campaign"] for x in mine if x["campaign"]}),
         })
     return {"generated": now, "days": days, "radius_km": radius, "bands": bands, "stops": out_stops,
-            "unheard_sites": _unheard_sites(store, best_at, tolerance)}
+            "unheard_sites": _unheard_sites(store, best_at, tolerance),
+            "capplus_sites": capplus_completeness(store, cfg, now - 30 * 86400)}
+
+
+def capplus_completeness(store: Store, cfg: dict[str, Any], since: int) -> list[dict[str, Any]]:
+    """Per Capacity Plus site: its known repeaters with their LCN, the LCNs seen in use on air
+    (a lower bound of the repeaters), those whose frequency is missing, the carriers whose key-ups
+    lined up with them (``behavioral_lsn_keyup``: candidates, to be confirmed by decoding them), the
+    neighbour sites it announces that were never heard, and the watch that would look for the rest."""
+    sites = capplus_sites(store, since)
+    heard = {(s.site, s.cc) for s in sites}
+    candidates: dict[int, list[dict[str, Any]]] = {}
+    for r in store.rows("SELECT e.details, e.raw_score, l.label FROM evidence e JOIN links l ON l.id = e.link_id"
+                        " WHERE e.type = 'behavioral_lsn_keyup' ORDER BY e.raw_score DESC"):
+        d = _settings(r["details"])
+        if d.get("status_carrier") and d.get("carrier") and d.get("lcn"):
+            candidates.setdefault(int(d["status_carrier"]), []).append(
+                {"freq_hz": int(d["carrier"]), "lcn": int(d["lcn"]), "matches": d.get("matches"), "agreement": d.get("agreement")})
+    usable = float((cfg.get("sdr", {}) or {}).get("sample_rate_hz", 2_000_000)) * float((cfg.get("sdr", {}) or {}).get("usable_fraction", 0.8))
+    out = []
+    for s in sites:
+        d = s.to_dict()
+        seen: dict[int, dict[str, Any]] = {}
+        for f in s.carriers:
+            for c in candidates.get(f, []):
+                if c["freq_hz"] not in s.carriers and c["lcn"] in s.missing_lcns and c["freq_hz"] not in seen:
+                    seen[c["freq_hz"]] = c
+        d["candidates"] = sorted(seen.values(), key=lambda c: (c["lcn"], -(c["matches"] or 0)))
+        d["neighbours_unheard"] = sorted(n for n in s.neighbours if (n, s.cc) not in heard)
+        lo, hi = s.span_hz
+        if s.missing and hi - lo <= usable:
+            d["next"] = "mapper watch --variant capplus " + " ".join(f"{f / 1e6:.4f}" for f in sorted(s.carriers))
+        elif s.missing:
+            d["next"] = "the site's carriers span more than one slice: watch one part at a time"
+        else:
+            d["next"] = None
+        out.append(d)
+    return out
 
 
 def _unheard_sites(store: Store, best_at: dict[int, list[tuple[int, float]]], tolerance: int) -> list[dict[str, Any]]:

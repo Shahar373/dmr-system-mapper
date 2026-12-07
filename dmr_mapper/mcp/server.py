@@ -212,8 +212,9 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
     def ask_decode(ctx: Context, freqs: list[float] | None = None, minutes: float | None = None) -> Any:
         return _ask(ctx, "decode", minutes=minutes, freqs=freqs)
 
-    def ask_watch(ctx: Context, freqs: list[float] | None = None, center: float | None = None, minutes: float | None = None) -> Any:
-        return _ask(ctx, "watch", minutes=minutes, freqs=freqs, center=center)
+    def ask_watch(ctx: Context, freqs: list[float] | None = None, center: float | None = None, minutes: float | None = None,
+                  variant: str | None = None) -> Any:
+        return _ask(ctx, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant)
 
     async def _session(answer: Any, kind: str, **kw: Any) -> dict[str, Any]:
         command, params, what = await _call(tools.prepare_session, kind, **kw)
@@ -249,12 +250,15 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
         return await _session(answer, "decode", minutes=minutes, freqs=freqs)
 
     @mcp.tool(annotations=radio)
-    async def watch_slice(freqs: Annotated[list[float] | None, Field(description="carriers the slice must hold (default: the Tier III network with most carriers)")] = None,
+    async def watch_slice(freqs: Annotated[list[float] | None, Field(description="carriers the slice must hold (default: the Tier III network or Cap+ site with most carriers)")] = None,
                           center: Freq | None = None, minutes: float | None = None,
+                          variant: Annotated[Literal["capplus", "tier3"] | None, Field(description="look only for this kind of system")] = None,
                           answer: Annotated[ElicitationResult[Approval], Resolve(ask_watch)] = None) -> dict[str, Any]:
-        """Watch one receiver slice (Capacity Max): control channels decoded throughout, every traffic
-        channel from its key-up. Asks the operator first."""
-        return await _session(answer, "watch", minutes=minutes, freqs=freqs, center=center)
+        """Watch one receiver slice: control channels (Capacity Max) or a Cap+ site's known repeaters
+        decoded throughout, every other channel from its key-up. On a Cap+ site this finds the
+        repeaters that transmit only during calls (get_coverage lists sites with missing ones).
+        Asks the operator first."""
+        return await _session(answer, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant)
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
     async def stop_session() -> dict[str, Any]:

@@ -66,6 +66,8 @@ investigation only.
 | 3c | GPS track and position of every survey hit (gpsd, or the device when nobody else has it open), one-button survey+decode (`a`), radios' LRRP positions no longer kept, radio IDs and talkgroups kept 90 days (`mapper prune`) | done |
 | 4 | Capacity Max in depth: `mapper watch` (a whole slice, DSD-FME on the control channel and on every traffic channel when it keys up, with pre-roll), Cap Max channel updates and neighbour LCNs from DSD-FME's raw bytes, LCN learning, Activity Updates from `SLCO Completed Block`, one Tier III numbering whatever DSD-FME prints, `mapper name` for systems and sites | done, checked on air 2026-10-31 (the 469 MHz network: two sites and their LCNs, an unheard third site; DESIGN.md §12) |
 | 5 | `mapper serve-mcp`: MCP server (streamable HTTP on the Tailscale address, `dmr-mapper-mcp` service), 14 tools (15 since Phase 6); Claude may look and propose, scans only with a person's approval (Claude Desktop's own tool prompt, a dialog in Claude Code, or `y` in the console / `mapper approve`); proposals never confirm a link by themselves; radio IDs as pseudonyms | done, used from Claude Desktop 2026-10-31 (a survey asked for by Claude, approved and read back) |
+| 7a | Capacity Plus hunt: `mapper watch --variant capplus` (the site's known repeaters decoded throughout, unknown channels first for the other decoders), `behavioral_lsn_keyup` (key-ups when the rest channel says an LSN goes on air: a hint for the missing LCN, never a site link), a silent carrier next to an incomplete Cap+ site is a watch target, not a dead one; Cap+ site completeness in the coverage report; the campaign watches an incomplete site | done offline (synthetic site); not yet on air |
+| 7b | Console and map: act on the highlighted carrier / hit / site (`D`, `W`), filter, confidence and T2 in the Systems tree, stable cursor, session detail, Cap+ completeness in the carrier detail; map: clickable links, system view, find box, local times, Cap+ colour apart from confirmed links | done (Textual pilot and headless Chromium) |
 | 6 | Field mapping: `survey --sweeps N --dwell S` (per session), decode planning from every recent sweep near the receiver (`survey.plan_window_minutes`, `plan_radius_km`), half the budget kept for the decode, cut sweeps kept; `mapper campaign` (console `m`): survey, decode and watch in cycles at one stop; coverage report (MCP `get_coverage`, section of map.html) | done offline (synthetic receiver); not yet on air |
 
 Each phase ends with a commit to `main` and waits for approval.
@@ -112,8 +114,8 @@ mapper export --html map.html --graphml map.graphml --json-path map.json --min-l
 mapper propose 164300000 167137500 same_system 0.9 --note "heard the dispatcher on both"
 ```
 
-The correlator collects ten evidence types (explicit site/system/neighbour/channel announcements,
-Capacity Plus rest-channel hops and LSN-list alignment, shared radio IDs, talkgroups and undecoded SLCO
+The correlator collects its evidence types (explicit site/system/neighbour/channel announcements,
+Capacity Plus rest-channel hops, LSN-list alignment and key-ups, Capacity Max channel updates, shared radio IDs, talkgroups and undecoded SLCO
 payloads, RF activity profiles), stores every row in `evidence`, combines them per link with noisy-OR after weight and
 time decay, and labels each link `confirmed` / `probable` / `possible` / `weak`. A link supported
 only by Tier II evidence is capped at 0.6 and marked `T2` in the map; `confirmed` needs explicit or
@@ -147,7 +149,7 @@ processes it can afford (fewer on battery).
 ```sh
 mapper doctor                      # what is installed, is the receiver there, power, database
 mapper daemon                      # foreground; systemd runs this in Phase 3b
-mapper tui                         # the console, over SSH: a survey+decode · s survey · d decode · w watch · m campaign · x stop · c correlate · e export · n name · y/v approve/refuse Claude · q quit
+mapper tui                         # the console, over SSH: a survey+decode · s survey · d decode · w watch · D/W decode/watch the highlighted carrier, hit or site · m campaign · x stop · c correlate · e export · n name · y/v approve/refuse Claude · q quit
 mapper survey --minutes 10         # same from the shell; without a running daemon a temporary one is used
 mapper survey --band uhf --then-decode --minutes 20   # one budget for both
 mapper survey --sweeps 3 --then-decode --minutes 50   # three sweeps, then decode what any of them heard (sweeps stop at half the budget)
@@ -256,6 +258,45 @@ were made from) when, how many full and partial sweeps per band at what dwell, t
 there (strongest first, in how many sweeps), the intermittent ones, decode and watch minutes, the
 gaps (a band never swept in full there, or only once), and the sites announced on air but never
 heard, with the stop where their system was heard strongest: a hint where to listen, not a direction.
+
+## Usage (Phase 7a): finding a Capacity Plus site's other repeaters
+
+A Cap+ site has one repeater on air when idle, the rest channel; the others transmit only during a
+call. A survey dwell catches them only by chance, and a decode of one listens to silence. So:
+
+```sh
+mapper survey --band uhf-cap --sweeps 4 --dwell 8   # a narrow band in config.local.yaml (e.g. 455-470 MHz), several sweeps
+mapper decode                                        # the rest channel: site number, LSN list, neighbour sites
+mapper watch --variant capplus --minutes 30          # the incomplete site: its repeaters decoded, every key-up recorded
+mapper watch --variant capplus 458.45 458.575        # the same, for a site you name
+mapper correlate && mapper export                    # map.html: "Capacity Plus sites" in the coverage section
+```
+
+What the site says about itself: an LSN that was ever `Rest` or carried a call exists (DSD-FME
+prints whole blocks of LSNs, so `Idle` proves nothing); `LCN = (LSN + 1) // 2`. Those LCNs are a
+lower bound of the repeaters; the ones with no known frequency are **missing**. During a watch of
+the site, the missing repeater keys up when the rest channel moves to it or a call lands on it; the
+unknown channels have the first claim on a decoder, so it is usually decoded at once (then it
+reports `Rest` with its own LSN: `behavioral_rest_hop`, a real link). A key-up alone at those
+moments is `behavioral_lsn_keyup`: the coverage report lists that carrier as a **candidate** for the
+LCN, never as a member of the site. A carrier the decode found silent next to an incomplete site
+loses less score than other silent carriers, and its reason says to watch it; a campaign watches an
+incomplete Cap+ site after the Tier III network. Neighbour sites a Cap+ site announces have no
+frequency on air: they are found only from another stop.
+
+### Console and map (Phase 7b)
+
+- `mapper tui`: `D` / `W` decode or watch what is highlighted: a carrier, a survey hit, or a site or
+  system on the Systems tab (all its carriers in one slice; a Cap+ site in Cap+ mode). The filter box
+  keeps the carrier and survey rows that hold every word typed (`capplus 458`). The Systems tree shows
+  each system's confidence and each carrier's strongest link inside it (label, score, `T2` when it is
+  Tier II only); a system held together only by Tier II links says "never certain". The highlighted
+  row stays on its carrier when rows come and go. A Cap+ carrier's detail line says how many of its
+  site's repeaters are known and which LCNs are still missing; a highlighted session shows its summary.
+  The survey table says what each hit is already known as.
+- `map.html`: a link can be clicked (its evidence), a system in the side list shows all its members,
+  and a find box highlights carriers by MHz, site or system. Times are in the configured `timezone`.
+  Cap+ nodes are pink, no longer the blue of a confirmed link.
 
 ## Usage (Phase 5)
 
