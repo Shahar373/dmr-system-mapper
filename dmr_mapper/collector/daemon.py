@@ -38,6 +38,7 @@ from .channelizer import AUDIO_RATE, Channelizer
 from .decoder import DecoderProcess, find_dsd_fme
 from . import campaign as camp_mod
 from .gps import NoGps, open_gps
+from .level import MeteredSource, check_gain, effective_gain, session_gain
 from .ingest import CarrierIngest
 from .power import PowerState, budget_for, read_power
 from .scheduler import Slice, plan, targets_from_store
@@ -68,6 +69,7 @@ class Daemon:
         self.full_probe_interval_s = float(dcfg.get("sdr_full_probe_interval_s", 600))
         self.release_driver_idle_s = float(dcfg.get("release_driver_idle_s", 60))
         self.restart_requested = False           # run() returned to be exec'd again (see run_daemon)
+        self._metered: MeteredSource | None = None   # the running session's source, for its live level
         self._last_busy = time.monotonic()
         self._last_full_probe = float("-inf")
         self.pid = os.getpid()
@@ -288,9 +290,15 @@ class Daemon:
                     first_budget = int(params.get("budget_s") or budget_for(read_power(self.cfg), self.cfg)[1])
                     camp = camp_mod.new_campaign(first_budget, self.cfg, dwell_s=params.get("dwell_s"),
                                                  watch=bool(params.get("watch", True)))
+                    if params.get("gain"):
+                        camp["gain"] = check_gain(params["gain"])      # every step of the campaign
                 except (TypeError, ValueError) as exc:
                     return False, str(exc)
                 kind, params = camp_mod.survey_step(camp, self.cfg)
+            try:          # a gain out of range is a refusal too
+                gain = check_gain(session_gain(params)) or None
+            except ValueError as exc:
+                return False, str(exc)
             if kind == "start_survey":
                 try:      # a dwell the hit test cannot honour is a refusal, before the receiver is touched
                     check_survey_params(params, self.cfg)
@@ -303,7 +311,9 @@ class Daemon:
             # Open the receiver here, before reporting "started": a refusal from the driver then
             # reaches the operator as the command's result, with the driver's own words.
             try:
-                source = self.backend.open()
+                raw = self.backend.open(gain=gain) if gain else self.backend.open()
+                # every block the session reads is measured: does the receiver clip (summary "level")
+                source = MeteredSource(raw, self.cfg, effective_gain(self.cfg, gain))
             except Exception as exc:  # noqa: BLE001
                 holder = self.sdr.holder or guess_holder(self.cfg)
                 self.sdr = SdrStatus("busy", self.sdr.driver, self.sdr.serial, holder, str(exc)[:200], int(time.time()))
@@ -332,7 +342,8 @@ class Daemon:
             if params.get("campaign"):
                 c = params["campaign"]
                 self.progress["campaign"] = {"cycle": c["cycle"], "cycles": c["cycles"], "step": c["step"], "deadline": c["deadline"]}
-            self.message = f"{session_kind} session #{sid} started ({budget // 60} min budget, {self.power.short()})"
+            self.message = (f"{session_kind} session #{sid} started ({budget // 60} min budget, {self.power.short()}"
+                            + (f", gain {_gain_text(gain)}" if gain else "") + ")")
             self.session_thread = threading.Thread(target=self._session_main, args=(sid, session_kind, params, budget, source),
                                                    name=f"session-{sid}", daemon=True)
             self.session_thread.start()
@@ -380,6 +391,12 @@ class Daemon:
 
     # -- sessions ----------------------------------------------------------------------------------
     def _set_progress(self, **kw: Any) -> None:
+        src = self._metered
+        if src is not None:
+            # live: an overload shows while the session runs, not only in its summary
+            rep = src.level()
+            if rep:
+                kw["level"] = {k: rep[k] for k in ("verdict", "clipped_pct", "peak_dbfs") if k in rep}
         with self._lock:
             self.progress.update(kw)
 
@@ -396,6 +413,7 @@ class Daemon:
         summary["gps"] = self.gps.describe()
         self._last_track_flush = time.monotonic()
         self._session_track = 0
+        self._metered = source if isinstance(source, MeteredSource) else None
         try:
             st.start_session(store, sid)
             summary["source"] = source.describe()
@@ -418,6 +436,16 @@ class Daemon:
             self._closing.set()
             if source is not None:
                 summary.setdefault("overflows", int(getattr(source, "overflows", 0) or 0))   # samples the receiver dropped
+                if isinstance(source, MeteredSource):
+                    try:
+                        lv = source.level()
+                    except Exception as exc:  # noqa: BLE001
+                        lv = {"error": str(exc)}
+                    if lv:
+                        summary["level"] = lv
+                        if lv.get("verdict") == "overload":
+                            log.warning("session #%s: %s", sid, lv.get("advice"))
+                self._metered = None
                 try:
                     source.close()
                 except Exception:  # noqa: BLE001
@@ -497,7 +525,8 @@ class Daemon:
             total = int(params.get("total_budget_s") or summary.get("budget_s") or 0)
             remaining = int(params.get("decode_budget_s") or (total - summary.get("elapsed_s", 0)))
             if remaining >= 60:
-                st.post_command(store, "daemon", "start_decode", {"budget_s": remaining})
+                st.post_command(store, "daemon", "start_decode", {"budget_s": remaining,
+                                                                  **({"gain": params["gain"]} if params.get("gain") else {})})
                 summary["then_decode_s"] = remaining
             else:
                 summary["then_decode_s"] = 0
@@ -961,6 +990,10 @@ class Daemon:
             ing = ingests.get(f)
             if ing is not None:
                 ing.feed(line)
+
+
+def _gain_text(gain: dict[str, Any]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in gain.items())
 
 
 def run_daemon(db_path: str | Path, cfg: dict[str, Any], backend: Backend | None = None) -> int:

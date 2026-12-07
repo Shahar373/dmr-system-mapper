@@ -457,7 +457,8 @@ class MapperTools:
     def prepare_session(self, kind: str, minutes: float | None = None, bands: list[str] | None = None,
                         start: float | int | None = None, stop: float | int | None = None, freqs: list[float | int] | None = None,
                         center: float | int | None = None, then_decode: bool = False, dwell_s: float | None = None,
-                        sweeps: int | None = None, variant: str | None = None) -> tuple[str, dict[str, Any], str]:
+                        sweeps: int | None = None, variant: str | None = None, lna_state: int | None = None,
+                        ifgr: int | None = None) -> tuple[str, dict[str, Any], str]:
         """Check that a session could start now and build its command; raises ValueError if not."""
         if kind not in SESSION_KINDS:
             raise ValueError(f"kind must be one of {sorted(SESSION_KINDS)}")
@@ -496,6 +497,10 @@ class MapperTools:
                 if variant not in ("capplus", "tier3"):
                     raise ValueError("variant must be capplus or tier3")
                 params["variant"] = variant
+        gain = {k: v for k, v in (("lna_state", lna_state), ("ifgr", ifgr)) if v is not None}
+        if gain:
+            from ..collector.level import check_gain
+            params["gain"] = check_gain(gain)              # raises for a value out of range
         with self.store() as s:
             d = st.read_status(s, self.stale_s)
             if not d.alive:

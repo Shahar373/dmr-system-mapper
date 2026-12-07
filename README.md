@@ -68,6 +68,7 @@ investigation only.
 | 5 | `mapper serve-mcp`: MCP server (streamable HTTP on the Tailscale address, `dmr-mapper-mcp` service), 14 tools (16 since Phase 7); Claude may look and propose, scans only with a person's approval (Claude Desktop's own tool prompt, a dialog in Claude Code, or `y` in the console / `mapper approve`); proposals never confirm a link by themselves; radio IDs as pseudonyms | done, used from Claude Desktop 2026-10-31 (a survey asked for by Claude, approved and read back) |
 | 7a | Capacity Plus hunt: `mapper watch --variant capplus` (the site's known repeaters decoded throughout, unknown channels first for the other decoders), `behavioral_lsn_keyup` (key-ups when the rest channel says an LSN goes on air: a hint for the missing LCN, never a site link), a silent carrier next to an incomplete Cap+ site is a watch target, not a dead one; Cap+ site completeness in the coverage report; the campaign watches an incomplete site | done offline (synthetic site); not yet on air |
 | 7c | `mapper activity` (MCP `get_activity`, section of map.html): key-ups of all watch sessions per channel, rate per hour watched, DMR heard, busiest hours | done offline |
+| 7d | Receiver level: every session measures ADC clipping (summary `level`, live in the status bar: ok / clipping / overload / hot / low, with the gain to use next); gain of one session: `--lna N --ifgr N` on survey, decode, watch and campaign, the console's LNA box, MCP `lna_state`/`ifgr` | done offline (synthetic receiver); thresholds to check on air |
 | 7b | Console and map: act on the highlighted carrier / hit / site (`D`, `W`), filter, confidence and T2 in the Systems tree, stable cursor, session detail, Cap+ completeness in the carrier detail; map: clickable links, system view, find box, local times, Cap+ colour apart from confirmed links | done (Textual pilot and headless Chromium) |
 | 6 | Field mapping: `survey --sweeps N --dwell S` (per session), decode planning from every recent sweep near the receiver (`survey.plan_window_minutes`, `plan_radius_km`), half the budget kept for the decode, cut sweeps kept; `mapper campaign` (console `m`): survey, decode and watch in cycles at one stop; coverage report (MCP `get_coverage`, section of map.html) | done offline (synthetic receiver); not yet on air |
 
@@ -316,6 +317,33 @@ The same table is in map.html (coverage section) and in MCP `get_activity`.
 - `map.html`: a link can be clicked (its evidence), a system in the side list shows all its members,
   and a find box highlights carriers by MHz, site or system. Times are in the configured `timezone`.
   Cap+ nodes are pink, no longer the blue of a confirmed link.
+
+### Receiver level and the gain of one session (Phase 7d)
+
+There is no calibration step: SNR is measured against the median channel and DSD-FME's audio is
+normalised per channel, so the gain only has to keep the receiver out of overload. Every session now
+looks at what the receiver delivers and says, at its end (`level` in the summary, one line after
+`mapper watch`/`survey`, the session detail in the console) and while it runs (status bar):
+
+- `overload`: I/Q values at full scale (≥ 0.01 % at one tuned centre). Near a strong site this brings
+  spurious carriers, a raised floor and worse decoding of the strongest carrier. The line says what
+  to run next, e.g. `--lna 5`;
+- `clipping`: a few values clipped (a burst): fine unless it repeats; `hot`: no clipping, little headroom;
+- `low`: mean level very low (`sdr.level.low_rms_dbfs`, a first guess to check on the Pi): more gain may help;
+- `ok`.
+
+The gain of one session, without editing the config or restarting the service (`sdr.gain` stays as it is):
+
+```sh
+mapper watch --variant capplus --center 456.7 --minutes 30 --lna 5     # LNA state 0-9, higher = less gain
+mapper survey --band uhf --lna 5 --ifgr 50                             # IF gain reduction 20-59 dB, higher = less gain
+mapper campaign --minutes 90 --lna 5                                   # every step of the campaign
+```
+
+In the console, the "LNA state" box applies to the sessions started from it while it holds a value.
+Claude's `scan_band`, `decode_carriers` and `watch_slice` take `lna_state` and `ifgr`, which the
+approval question shows. To change the default for good, set `sdr.gain` in `config.local.yaml` and
+restart the service.
 
 ## Usage (Phase 5)
 
