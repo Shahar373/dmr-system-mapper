@@ -26,6 +26,14 @@ sdr:
     ifgr: 40                   # IF gain reduction (dB)
     lna_state: 3               # RFGR / LNA state
     agc: false
+                               # one session only: mapper survey|decode|watch|campaign --lna N --ifgr N (TUI: LNA box)
+  level:                       # receiver overload check of every session (summary "level", live in the status bar)
+    full_scale: 1.0            # CF32 full scale (SoapySDRPlay3: 1.0)
+    clip_at: 0.95              # an I or Q value at or above this share of full scale counts as clipped
+    overload_fraction: 0.0001  # clipped share at one tuned centre that makes it "overload" (raise lna_state)
+    hot_dbfs: -3               # peak above this without clipping: "hot"
+    low_rms_dbfs: -70          # mean power below this: "low" (more gain may help); a first guess, check it on the Pi
+    stride: 7                  # look at every 7th I/Q value (odd: I and Q alike); cheap on the Pi
   probe_in_subprocess: true    # ask the driver from a short-lived child process, so the idle daemon never loads it
                                # (SoapySDRPlay3 keeps the SDRplay API open, and busy, until the process exits)
   probe_timeout_s: 20          # give up on a driver that does not answer

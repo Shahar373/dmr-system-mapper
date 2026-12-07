@@ -178,7 +178,9 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
     async def get_session(session_id: int | None = None,
                           request_id: Annotated[int | None, Field(description="the request_id a scan tool returned")] = None,
                           wait_s: Annotated[float, Field(description="wait up to this long (max 55 s) for it to finish")] = 0) -> dict[str, Any]:
-        """A session's state and summary (the latest when no id is given), or what became of a request."""
+        """A session's state and summary (the latest when no id is given), or what became of a request.
+        Its ``level`` says whether the receiver clipped (verdict overload: run the next session with
+        the ``suggest``ed lna_state/ifgr) and with which gain it ran."""
         return await _call(tools.get_session, session_id, request_id, wait_s)
 
     @mcp.tool(annotations=write)
@@ -214,16 +216,22 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
         return Elicit(f"Claude asks to use the receiver on the Pi: {what}. Approve?", Approval)
 
     def ask_scan(ctx: Context, band: str | None = None, start: float | None = None, stop: float | None = None,
-                 minutes: float | None = None, then_decode: bool = False, dwell_s: float | None = None, sweeps: int | None = None) -> Any:
+                 minutes: float | None = None, then_decode: bool = False, dwell_s: float | None = None, sweeps: int | None = None,
+                 lna_state: int | None = None, ifgr: int | None = None) -> Any:
         return _ask(ctx, "survey", minutes=minutes, bands=[band] if band else None, start=start, stop=stop, then_decode=then_decode,
-                    dwell_s=dwell_s, sweeps=sweeps)
+                    dwell_s=dwell_s, sweeps=sweeps, lna_state=lna_state, ifgr=ifgr)
 
-    def ask_decode(ctx: Context, freqs: list[float] | None = None, minutes: float | None = None) -> Any:
-        return _ask(ctx, "decode", minutes=minutes, freqs=freqs)
+    def ask_decode(ctx: Context, freqs: list[float] | None = None, minutes: float | None = None,
+                   lna_state: int | None = None, ifgr: int | None = None) -> Any:
+        return _ask(ctx, "decode", minutes=minutes, freqs=freqs, lna_state=lna_state, ifgr=ifgr)
 
     def ask_watch(ctx: Context, freqs: list[float] | None = None, center: float | None = None, minutes: float | None = None,
-                  variant: str | None = None) -> Any:
-        return _ask(ctx, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant)
+                  variant: str | None = None, lna_state: int | None = None, ifgr: int | None = None) -> Any:
+        return _ask(ctx, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant, lna_state=lna_state, ifgr=ifgr)
+
+    Lna = Annotated[int | None, Field(ge=0, le=9, description="LNA state for this session only (higher = less gain; default"
+                                                              " sdr.gain.lna_state). Raise it by 2 when a session's level says overload")]
+    Ifgr = Annotated[int | None, Field(ge=20, le=59, description="IF gain reduction in dB for this session only (higher = less gain)")]
 
     async def _session(answer: Any, kind: str, **kw: Any) -> dict[str, Any]:
         command, params, what = await _call(tools.prepare_session, kind, **kw)
@@ -240,6 +248,7 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
                         dwell_s: Annotated[float | None, Field(description="seconds per tuner step, this session only (default survey.dwell_s, 3;"
                                                                      " at most 11 with the default gate)")] = None,
                         sweeps: Annotated[int | None, Field(description="sweep the bands this many times (default 1)")] = None,
+                        lna_state: Lna = None, ifgr: Ifgr = None,
                         answer: Annotated[ElicitationResult[Approval], Resolve(ask_scan)] = None) -> dict[str, Any]:
         """Survey a band (or start..stop inside a configured band) for carriers. Asks the operator first.
         A sweep of VHF 160-174 and UHF 400-470 MHz takes about 3 min at 3 s per step. A decode plans from
@@ -247,27 +256,29 @@ def build_server(cfg: dict[str, Any], db_path: str | Path | None = None) -> tupl
         so several short sweeps catch an intermittent repeater more often than one long one. With
         then_decode, a further sweep starts only while it leaves half the budget to the decode."""
         return await _session(answer, "survey", minutes=minutes, bands=[band] if band else None, start=start, stop=stop,
-                              then_decode=then_decode, dwell_s=dwell_s, sweeps=sweeps)
+                              then_decode=then_decode, dwell_s=dwell_s, sweeps=sweeps, lna_state=lna_state, ifgr=ifgr)
 
     @mcp.tool(annotations=radio)
     async def decode_carriers(freqs: Annotated[list[float] | None, Field(description="carriers to decode; none: plan from the recent surveys")] = None,
-                              minutes: float | None = None,
+                              minutes: float | None = None, lna_state: Lna = None, ifgr: Ifgr = None,
                               answer: Annotated[ElicitationResult[Approval], Resolve(ask_decode)] = None) -> dict[str, Any]:
         """Run DSD-FME on carriers (several at once when they fit in one slice). With freqs it listens for
         the whole `minutes`, shared among the slices; without, it plans rounds from the recent surveys.
         Asks the operator first. Then get_fingerprint shows what was heard."""
-        return await _session(answer, "decode", minutes=minutes, freqs=freqs)
+        return await _session(answer, "decode", minutes=minutes, freqs=freqs, lna_state=lna_state, ifgr=ifgr)
 
     @mcp.tool(annotations=radio)
     async def watch_slice(freqs: Annotated[list[float] | None, Field(description="carriers the slice must hold (default: the Tier III network or Cap+ site with most carriers)")] = None,
                           center: Freq | None = None, minutes: float | None = None,
                           variant: Annotated[Literal["capplus", "tier3"] | None, Field(description="look only for this kind of system")] = None,
+                          lna_state: Lna = None, ifgr: Ifgr = None,
                           answer: Annotated[ElicitationResult[Approval], Resolve(ask_watch)] = None) -> dict[str, Any]:
         """Watch one receiver slice: control channels (Capacity Max) or a Cap+ site's known repeaters
         decoded throughout, every other channel from its key-up. On a Cap+ site this finds the
         repeaters that transmit only during calls (get_coverage lists sites with missing ones).
         Asks the operator first."""
-        return await _session(answer, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant)
+        return await _session(answer, "watch", minutes=minutes, freqs=freqs, center=center, variant=variant,
+                              lna_state=lna_state, ifgr=ifgr)
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
     async def stop_session() -> dict[str, Any]:

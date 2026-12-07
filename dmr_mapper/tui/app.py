@@ -118,6 +118,10 @@ class StatusBar(Static):
             c = pr["campaign"]
             left = max(0, int(c["deadline"]) - int(datetime.now(tz=timezone.utc).timestamp()))
             line2 += f"   [b]campaign[/] cycle {c['cycle']}/{c['cycles']}, {left // 60} min left"
+        lv = pr.get("level") or {}
+        if s.mode in ("survey", "decode", "watch") and lv.get("verdict") in ("overload", "clipping"):
+            colour = "b red" if lv["verdict"] == "overload" else "yellow"
+            line2 += f"   [{colour}]receiver {lv['verdict'].upper()}[/] {lv.get('clipped_pct', 0):g} % clipped"
         if s.mode in ("survey", "decode", "watch"):
             g = pr.get("gps")
             line2 += f"\nGPS {g['lat']:.5f}, {g['lon']:.5f} ({g['fix']})" if g else f"\nGPS: no fix ({pr.get('gps_source', '?')})"
@@ -131,6 +135,7 @@ class MapperApp(App[None]):
     #actions { width: 28; padding: 1; }
     #actions Button { width: 100%; height: 1; min-width: 0; border: none; margin-bottom: 0; }
     #budget { margin-bottom: 1; }
+    #lna { margin-bottom: 1; }
     #filter { margin-bottom: 1; }
     #detail { height: 8; padding: 0 1; background: $panel; }
     DataTable { height: 1fr; }
@@ -168,6 +173,8 @@ class MapperApp(App[None]):
             with VerticalScroll(id="actions"):
                 yield Label("session minutes")
                 yield Input(placeholder="auto", id="budget", type="integer")
+                yield Label("LNA state (0-9, ↑ = less gain)")
+                yield Input(placeholder="config", id="lna", type="integer")
                 yield Label("filter carriers / hits")
                 yield Input(placeholder="e.g. capplus 458", id="filter")
                 yield Button("Survey+Decode (a)", id="auto", variant="success")
@@ -374,6 +381,15 @@ class MapperApp(App[None]):
 
     def _post(self, kind: str, params: dict[str, Any] | None = None) -> None:
         assert self.store is not None
+        lna = self.query_one("#lna", Input).value.strip() if kind.startswith("start_") else ""
+        if lna:
+            # the gain of this session only: sdr.gain stays as it is for the next one
+            from ..collector.level import check_gain
+            try:
+                params = {**(params or {}), "gain": check_gain({"lna_state": lna})}
+            except ValueError as exc:
+                self.query_one("#log", RichLog).write(f"[red]{escape(str(exc))}[/]")
+                return
         cid = st.post_command(self.store, self.source, kind, params)
         what = escape(st.describe_request(kind, params or {})) if kind.startswith("start_") else kind
         self.query_one("#log", RichLog).write(f"[dim]→ {what} (command #{cid})[/]")
@@ -629,6 +645,12 @@ def session_lines(r: dict[str, Any], width: int = 8) -> str:
     elif r["kind"] == "survey":
         for b, v in (sm.get("bands") or {}).items():
             out.append(f"{escape(str(b))}: {v.get('hits', 0)} hits")
+    lv = sm.get("level") or {}
+    if lv:
+        colour = {"overload": "b red", "clipping": "yellow", "hot": "yellow", "low": "yellow"}.get(str(lv.get("verdict")), "green")
+        gain = ", ".join(f"{k} {v}" for k, v in (lv.get("gain") or {}).items()) or "config"
+        out.insert(1, f"receiver [{colour}]{escape(str(lv.get('verdict', '?')))}[/] (gain {escape(gain)}, clipped {lv.get('clipped_pct', 0):g} %)"
+                   + (f": {escape(str(lv['advice']))}" if lv.get("verdict") not in ("ok", None) else ""))
     carriers = sm.get("carriers") or {}
     if carriers:
         heard = [f"{_mhz(int(f))} {v.get('variant', '')}".rstrip() for f, v in carriers.items() if (v.get("syncs") or v.get("structural"))]

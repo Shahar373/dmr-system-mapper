@@ -60,7 +60,7 @@ class IQSource(Protocol):
 
 class Backend(Protocol):
     def probe(self) -> SdrStatus: ...
-    def open(self) -> IQSource: ...
+    def open(self, gain: dict[str, Any] | None = None) -> IQSource: ...
 
 
 # -- synthetic ----------------------------------------------------------------------------------
@@ -151,7 +151,7 @@ class SyntheticBackend:
     def probe(self) -> SdrStatus:
         return SdrStatus(self.status, "synthetic", None, self.holder, None, int(time.time()))
 
-    def open(self) -> IQSource:
+    def open(self, gain: dict[str, Any] | None = None) -> IQSource:
         if self.status != "present":
             raise RuntimeError(f"receiver {self.status}")
         self.opened += 1
@@ -216,7 +216,7 @@ class FileBackend:
             return SdrStatus("absent", "file", None, None, f"replay file not found: {self.path}", int(time.time()))
         return SdrStatus("present", "file", self.path.name, None, None, int(time.time()))
 
-    def open(self) -> IQSource:
+    def open(self, gain: dict[str, Any] | None = None) -> IQSource:
         return FileSource(self.path, self.sample_rate, self.center_hz, self.fmt)
 
 
@@ -228,7 +228,7 @@ def device_args_string(args: dict[str, Any]) -> str:
 
 
 class SoapySource:
-    def __init__(self, cfg: dict[str, Any], device_args: dict[str, str]):
+    def __init__(self, cfg: dict[str, Any], device_args: dict[str, str], gain: dict[str, Any] | None = None):
         import SoapySDR  # type: ignore[import-not-found]
         from SoapySDR import SOAPY_SDR_CF32, SOAPY_SDR_RX  # type: ignore[import-not-found]
 
@@ -261,7 +261,9 @@ class SoapySource:
                 self.requested_rate = self.sample_rate
                 self.sample_rate = min(usable, key=lambda r: abs(r - self.requested_rate))
             self.dev.setSampleRate(SOAPY_SDR_RX, 0, self.sample_rate)
-            gain = scfg.get("gain", {}) or {}
+            from .level import effective_gain
+            gain = effective_gain(cfg, gain)        # sdr.gain, with this session's override
+            self.gain = gain
             if gain.get("agc"):
                 self.dev.setGainMode(SOAPY_SDR_RX, 0, True)
             else:
@@ -387,7 +389,7 @@ class SoapyBackend:
         """Light check for the idle loop: is the receiver plugged in (sysfs only, no driver call)."""
         return usb_present(self.cfg)
 
-    def open(self) -> IQSource:
+    def open(self, gain: dict[str, Any] | None = None) -> IQSource:
         """Open exactly the device the driver lists (its full argument set, as SoapySDRUtil does):
         a bare ``driver=sdrplay`` can fail to match on some SoapySDRPlay builds."""
         import SoapySDR  # type: ignore[import-not-found]
@@ -401,7 +403,7 @@ class SoapyBackend:
         last: Exception | None = None
         for args in found:
             try:
-                return SoapySource(self.cfg, {k: str(v) for k, v in args.items()})
+                return SoapySource(self.cfg, {k: str(v) for k, v in args.items()}, gain)
             except Exception as exc:  # noqa: BLE001
                 last = exc
         raise RuntimeError(f"{last} (tried {found})")

@@ -701,7 +701,7 @@ mapper serve-mcp [--bind IP] [--port N] | requests | approve [ID] | refuse [ID] 
 
 `config.example.yaml` is committed; `config.local.yaml` (git-ignored) is deep-merged over it.
 Lookup order: `--config PATH`, `$DMR_MAPPER_CONFIG`, `./config.local.yaml`, `./config.example.yaml`.
-Keys: `paths`, `timezone`, `sdr`, `survey.bands[]`, `survey.*`, `decode.*`, `watch.*`, `ingest.bucket_minutes`,
+Keys: `paths`, `timezone`, `sdr` (with `sdr.gain` and `sdr.level`, the overload check), `survey.bands[]`, `survey.*`, `decode.*`, `watch.*`, `ingest.bucket_minutes`,
 `correlator.{weights,decay_days,labels,tier2_max_confidence,interval_minutes,window_days}`, `archive.*`, `mcp.*`.
 See the example file for every key and its meaning. Machine-specific values (Tailscale address,
 device serials, archive host, band plans) are only ever set in `config.local.yaml`.
@@ -820,6 +820,16 @@ DESIGN.md  CAPTURE.md  README.md  config.example.yaml  pyproject.toml
 
 ## 12. Open points and known limits
 
+- **Receiver level (Phase 7d, offline only).** `collector/level.py`: the daemon wraps the session's
+  IQ source in `MeteredSource`, which looks at every 7th I/Q value of every block it reads (about
+  0.1 ms per 100 ms block on a laptop) and keeps, per tuned centre, the values at or above 95 % of full
+  scale, the peak and the mean power. The verdict (`overload` at 0.01 % clipped at one centre,
+  `clipping`, `hot` above -3 dBFS, `low` below -70 dBFS mean, `ok`) and the next gain to try (`lna_state`
+  +2 up to 9, then `ifgr` +10 up to 59; for `low` one step the other way) go into the summary as
+  `level` and, live, into the progress. A session's `gain` param (`check_gain`: `lna_state` 0-9, `ifgr`
+  20-59, `agc`) is merged over `sdr.gain` by `effective_gain` and applied by `SoapySource`; a
+  campaign keeps it for every step, and survey-then-decode passes it on. The full scale of 1.0 is
+  SoapySDRPlay3's CF32 scaling; the `low` threshold is a guess until it has been seen on the Pi.
 - **Capacity Plus hunt (Phase 7a, offline only).** A Cap+ site's repeaters other than the rest
   channel transmit only during calls. `correlate/capsites.py` groups Cap+ carriers by (site, CC),
   takes the LCNs of LSNs ever seen `Rest` or busy as a lower bound of its repeaters and calls those

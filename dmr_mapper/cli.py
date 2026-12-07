@@ -148,6 +148,8 @@ def cmd_session(args: argparse.Namespace) -> int:
         if "progress" in v:
             print(f"progress: {_progress_line(v['progress'])}")
         _print_summary(v["summary"], with_traceback=args.traceback)
+        if (v["summary"] or {}).get("level"):
+            print(level_line(v["summary"]["level"]))
     return 0
 
 
@@ -343,6 +345,13 @@ def cmd_tui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _gain_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--lna", type=int, metavar="N", help="LNA state for this session only (0-9, higher = less gain; default sdr.gain.lna_state):"
+                   " raise it when the session reports the receiver overloaded")
+    p.add_argument("--ifgr", type=int, metavar="DB", help="IF gain reduction for this session only (20-59 dB, higher = less gain;"
+                   " default sdr.gain.ifgr)")
+
+
 def _session_command(args: argparse.Namespace, kind: str, params: dict) -> int:
     """Post a command to the running daemon, or run a temporary in-process daemon when none is
     running (so `mapper survey` works on a Pi before the service is installed)."""
@@ -356,6 +365,14 @@ def _session_command(args: argparse.Namespace, kind: str, params: dict) -> int:
     path = _db_path(args, cfg)
     if args.minutes:
         params["budget_s"] = int(args.minutes * 60)
+    gain = {k: v for k, v in (("lna_state", getattr(args, "lna", None)), ("ifgr", getattr(args, "ifgr", None))) if v is not None}
+    if gain:
+        from .collector.level import check_gain
+        try:
+            params["gain"] = check_gain(gain)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     with Store(path) as store:
         status = st.read_status(store, int(cfg.get("daemon", {}).get("heartbeat_stale_s", 10)))
         if status.alive:
@@ -398,6 +415,14 @@ def _print_summary(summary: dict, limit: int | None = None, with_traceback: bool
     print(text[:limit] if limit else text)
 
 
+def level_line(lv: dict) -> str:
+    """The receiver level of a session, one line: verdict, gain, what to change."""
+    gain = ", ".join(f"{k} {v}" for k, v in (lv.get("gain") or {}).items()) or "config"
+    head = (f"receiver level: {str(lv.get('verdict', '?')).upper()} (gain {gain}; clipped {lv.get('clipped_pct', 0):g} %,"
+            f" peak {lv.get('peak_dbfs')} dBFS, mean {lv.get('rms_dbfs')} dBFS)")
+    return head + (f": {lv['advice']}" if lv.get("advice") and lv.get("verdict") != "ok" else "")
+
+
 def _progress_line(progress: dict | None) -> str:
     """The daemon's progress for the running session, one line (the carrier table left out)."""
     return json.dumps({k: v for k, v in (progress or {}).items() if k != "carriers"}, sort_keys=True)
@@ -417,6 +442,8 @@ def _follow(store: Store, cfg: dict, session_id: int) -> int:
             print(f"session {session_id} {sess['status']} after {sess['summary'].get('elapsed_s', 0)} s")
             _print_summary(sess["summary"], limit=4000)
             sm = sess["summary"]
+            if sm.get("level"):
+                print(level_line(sm["level"]))
             if sess["status"] != "failed" and (sm.get("then_decode_s") or sm.get("campaign_next")):
                 # the one-button flow or a campaign: the daemon queued the next session; follow that one too
                 deadline = time.monotonic() + 60
@@ -868,6 +895,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sv = sub.add_parser("survey", help="start a band survey session (through the daemon, or a temporary one)")
     sv.add_argument("--band", action="append", help="band name from config (repeatable; default: all)")
+    _gain_options(sv)
     sv.add_argument("--minutes", type=float, help="session budget")
     sv.add_argument("--then-decode", action="store_true", help="decode right after the survey; --minutes is then the total for both")
     sv.add_argument("--dwell", type=float, metavar="S", help="seconds per tuner step for this session only (default survey.dwell_s;"
@@ -879,6 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     sv.set_defaults(func=cmd_survey)
 
     cp = sub.add_parser("campaign", help="survey, decode and watch in cycles at one stop, in one budget (a chain of sessions)")
+    _gain_options(cp)
     cp.add_argument("--minutes", type=float, help="the whole campaign (default daemon.default_budget_min, or the battery one)")
     cp.add_argument("--dwell", type=float, metavar="S", help="seconds per survey step for this campaign (default survey.dwell_s)")
     cp.add_argument("--no-watch", action="store_true", help="survey and decode only")
@@ -888,6 +917,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dc = sub.add_parser("decode", help="start a decode session (recent survey hits, or the given frequencies)")
     dc.add_argument("freq", nargs="*", help="frequencies in Hz (default: plan from the recent sweeps, survey.plan_window_minutes)")
+    _gain_options(dc)
     dc.add_argument("--minutes", type=float, help="session budget")
     dc.add_argument("--instances", type=int, help="DSD-FME processes at once (default from power state)")
     dc.add_argument("--wait", action="store_true", default=True)
@@ -899,6 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
     wa.add_argument("--center", help="tune here instead (Hz or MHz)")
     wa.add_argument("--variant", choices=("capplus", "tier3"),
                     help="look only for this kind of system: capplus pins a Cap+ site's known repeaters and hunts its missing ones")
+    _gain_options(wa)
     wa.add_argument("--minutes", type=float, help="session budget")
     wa.add_argument("--instances", type=int, help="DSD-FME processes at once (default from power state: watch.max_instances / power.battery_watch_instances)")
     wa.add_argument("--wait", action="store_true", default=True)

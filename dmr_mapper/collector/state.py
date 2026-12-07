@@ -169,6 +169,8 @@ def describe_request(kind: str, params: dict[str, Any]) -> str:
         bits.append(f"centre {int(params['center_hz']) / 1e6:.4f} MHz")
     if params.get("variant"):
         bits.append(f"{params['variant']} only")
+    if params.get("gain"):
+        bits.append("gain " + ", ".join(f"{k} {v}" for k, v in params["gain"].items()))
     if params.get("sweeps") and int(params["sweeps"]) > 1:
         bits.append(f"{int(params['sweeps'])} sweeps")
     if params.get("dwell_s") is not None:
